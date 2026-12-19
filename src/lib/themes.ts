@@ -28,6 +28,9 @@ export interface ThemePalette {
   muted: string;
 }
 
+/** Максимум пигментов, поддерживаемых WebGL-шейдером смолы (u_colors[6]). */
+export const RESIN_MAX_PIGMENTS = 6;
+
 export interface Theme {
   id: ThemeId;
   /** Отображаемое название */
@@ -37,6 +40,12 @@ export interface Theme {
   /** Кружки-превью палитры для переключателя тем */
   swatches: [string, string, string];
   palette: ThemePalette;
+  /**
+   * Палитра «смолы» для WebGL-фона <ResinBackground />:
+   * [0] — базовый (тёмный/светлый) цвет самой смолы,
+   * [1..n] — цвета пигментных капель (до RESIN_MAX_PIGMENTS всего).
+   */
+  resinColors: string[];
 }
 
 export type ThemeId =
@@ -57,6 +66,7 @@ export const THEMES: Record<ThemeId, Theme> = {
     name: "Obsidian",
     description: "Глубокий вулканический чёрный с лавовым акцентом",
     swatches: ["#0b0b10", "#e8e6f0", "#ff5c39"],
+    resinColors: ["#0a0a0a", "#d4af37", "#ff5c39", "#8b6914", "#1a1a2e", "#ffb45c"],
     palette: {
       background: "#0b0b10",
       foreground: "#e8e6f0",
@@ -75,6 +85,7 @@ export const THEMES: Record<ThemeId, Theme> = {
     name: "Ivory",
     description: "Тёплая слоновая кость и мягкая бронза",
     swatches: ["#faf6ee", "#2b2419", "#a9784b"],
+    resinColors: ["#efe6d3", "#a9784b", "#d9b382", "#8c5e33", "#f5ead6", "#c9a86a"],
     palette: {
       background: "#faf6ee",
       foreground: "#2b2419",
@@ -93,6 +104,7 @@ export const THEMES: Record<ThemeId, Theme> = {
     name: "Aurora",
     description: "Северное сияние: тёмная ночь, бирюза и фуксия",
     swatches: ["#0a1220", "#3ef0c0", "#b06bff"],
+    resinColors: ["#0a1220", "#ff6ec7", "#7873f5", "#4facfe", "#43e97b", "#fa709a"],
     palette: {
       background: "#0a1220",
       foreground: "#e6f4ff",
@@ -111,6 +123,7 @@ export const THEMES: Record<ThemeId, Theme> = {
     name: "Ocean",
     description: "Смола цвета глубокого моря с пенным акцентом",
     swatches: ["#071a2b", "#37b6f5", "#f2fbff"],
+    resinColors: ["#071a2b", "#37b6f5", "#6fe3d6", "#155e9e", "#f2fbff", "#2dd4bf"],
     palette: {
       background: "#071a2b",
       foreground: "#dff1ff",
@@ -129,6 +142,7 @@ export const THEMES: Record<ThemeId, Theme> = {
     name: "Sunset",
     description: "Закатная смола: кораллы, янтарь и сливки",
     swatches: ["#fff4e8", "#3d1c14", "#f0603c"],
+    resinColors: ["#ffe8d2", "#ff9a44", "#fc6076", "#a18cd1", "#f7a13b", "#ff5c8a"],
     palette: {
       background: "#fff4e8",
       foreground: "#3d1c14",
@@ -147,6 +161,7 @@ export const THEMES: Record<ThemeId, Theme> = {
     name: "Forest",
     description: "Эпокси со мхом: тёмно-зелёная хвоя и лайм",
     swatches: ["#0c1712", "#c9f27e", "#f4efe6"],
+    resinColors: ["#0c1712", "#c9f27e", "#4fd6a0", "#2b7a4b", "#f4efe6", "#8fd14f"],
     palette: {
       background: "#0c1712",
       foreground: "#e7f3e9",
@@ -165,6 +180,7 @@ export const THEMES: Record<ThemeId, Theme> = {
     name: "Amethyst",
     description: "Фиолетовая кристаллическая смола на ночи",
     swatches: ["#150e24", "#c084fc", "#f5eefc"],
+    resinColors: ["#150e24", "#c084fc", "#7c5cff", "#ff6ec7", "#f5eefc", "#a855f7"],
     palette: {
       background: "#150e24",
       foreground: "#f1e9fb",
@@ -183,6 +199,7 @@ export const THEMES: Record<ThemeId, Theme> = {
     name: "Rose Quartz",
     description: "Нежный розовый кварц с вишнёвым акцентом",
     swatches: ["#fdf2f5", "#43172a", "#e35d8c"],
+    resinColors: ["#fbe4ec", "#e35d8c", "#f2a3c0", "#b91c5c", "#fff5f9", "#fda4af"],
     palette: {
       background: "#fdf2f5",
       foreground: "#43172a",
@@ -201,6 +218,7 @@ export const THEMES: Record<ThemeId, Theme> = {
     name: "Concrete",
     description: "Индустриальный бетон с сигнальным жёлтым",
     swatches: ["#17181a", "#e9eaec", "#ffd23f"],
+    resinColors: ["#17181a", "#ffd23f", "#f97316", "#6b7280", "#e9eaec", "#facc15"],
     palette: {
       background: "#17181a",
       foreground: "#e9eaec",
@@ -219,6 +237,7 @@ export const THEMES: Record<ThemeId, Theme> = {
     name: "Citrus",
     description: "Лимонно-мятная свежесть на белом фоне",
     swatches: ["#fefcf2", "#22301f", "#f3c410"],
+    resinColors: ["#f7f3df", "#f3c410", "#2fbf8f", "#84cc16", "#ffffff", "#fbbf24"],
     palette: {
       background: "#fefcf2",
       foreground: "#22301f",
