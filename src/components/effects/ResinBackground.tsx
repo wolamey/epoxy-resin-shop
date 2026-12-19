@@ -60,6 +60,12 @@ interface Blob {
 
 const BLOB_COUNT = RESIN_MAX_PIGMENTS - 1; // 5 пигментов + база
 
+/** Ограничить значение симметричным порогом (анти-выбросы скорости). */
+function clampUnit(v: number, limit: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return Math.max(-limit, Math.min(limit, v));
+}
+
 /* -------------------------------------------------------------------------- */
 /*  WebGL-хелперы                                                              */
 /* -------------------------------------------------------------------------- */
@@ -202,6 +208,7 @@ export function ResinBackground({
       time: gl.getUniformLocation(program, "u_time"),
       scroll: gl.getUniformLocation(program, "u_scroll"),
       mouse: gl.getUniformLocation(program, "u_mouse"),
+      mouseVel: gl.getUniformLocation(program, "u_mouseVel"),
       mouseActive: gl.getUniformLocation(program, "u_mouseActive"),
       colors: gl.getUniformLocation(program, "u_colors[0]"),
       blobs: gl.getUniformLocation(program, "u_blobs[0]"),
@@ -240,17 +247,25 @@ export function ResinBackground({
       rawY: 0.5,
       x: 0.5,
       y: 0.5,
+      vx: 0, // мгновенная скорость (uv/сек) — из сырых координат
+      vy: 0,
+      svx: 0, // СГЛАЖЕННАЯ скорость — именно она «движет» адvection в шейдере,
+      svy: 0, // поэтому «мазок» продолжает тянуться и после остановки курсора
       active: 0, // плавно 0..1
       inside: false,
     };
 
-    // История позиций курсора для «следа» с затуханием (u_trail в шейдере).
-    // Кольцевой буфер: индекс 0 — самый свежий сэмпл; веса стареют со временем.
-    const TRAIL_LEN = 8;
+    // История позиций курсора для «следа» (u_trail в шейдере).
+    // Кольцевой буфер: индекс 0 — самый свежий сэмпл; веса стареют МЕДЛЕННО,
+    // так что старые позиции долго продолжают «тянуть» смолу (trail smearing).
+    const TRAIL_LEN = 12;
     const trailData = new Float32Array(TRAIL_LEN * 3);
     let lastTrailTs = 0;
     let mxPrev = 0.5;
     let myPrev = 0.5;
+    // предыдущие СЫРЫЕ позиции — для расчёта мгновенной скорости курсора
+    let mxPrevRaw = 0.5;
+    let myPrevRaw = 0.5;
 
     let scrollNorm = 0; // скролл в «экранах»
     let cssW = 1;
@@ -329,57 +344,84 @@ export function ResinBackground({
       const smoothing = 1 - Math.pow(0.0001, dt); // быстро, но с хвостом
       mouse.x += (mouse.rawX - mouse.x) * smoothing * 0.35;
       mouse.y += (mouse.rawY - mouse.y) * smoothing * 0.35;
+
+      // Мгновенная скорость — из СЫРЫХ координат (не из сглаженных, иначе
+      // адvection запаздывал бы и был бы вялым). Ограничиваем выбросы.
+      const rawVx = (mouse.rawX - mxPrevRaw) / dt;
+      const rawVy = (mouse.rawY - myPrevRaw) / dt;
+      mxPrevRaw = mouse.rawX;
+      myPrevRaw = mouse.rawY;
+      mouse.vx = clampUnit(rawVx, 4);
+      mouse.vy = clampUnit(rawVy, 4);
+
+      // Сглаженная скорость: тяжёлый low-pass (~0.6с) — после того как курсор
+      // остановился/ушёл, «мазок» ещё долго дотекает (persistent smearing).
+      const velLerp = 1 - Math.exp(-dt * 1.8);
+      mouse.svx += (mouse.vx - mouse.svx) * velLerp;
+      mouse.svy += (mouse.vy - mouse.svy) * velLerp;
+
       const activeTarget = mouse.inside ? 1 : 0;
       mouse.active += (activeTarget - mouse.active) * Math.min(dt * 2.5, 1);
 
-      /* --- Trail: новые точки истории раз в ~60мс, старые тают --- */
+      /* --- Trail: новые точки истории раз в ~45мс, старые тают МЕДЛЕННО --- */
       const moved = Math.hypot(mouse.x - mxPrev, mouse.y - myPrev);
       mxPrev = mouse.x;
       myPrev = mouse.y;
-      if (now - lastTrailTs > 60 && moved > 0.004) {
+      if (now - lastTrailTs > 45 && moved > 0.003) {
         lastTrailTs = now;
         // Сдвигаем историю назад, новая точка — самая «свежая» с весом 1
         for (let i = TRAIL_LEN - 1; i > 0; i--) {
           trailData[i * 3] = trailData[(i - 1) * 3];
           trailData[i * 3 + 1] = trailData[(i - 1) * 3 + 1];
-          trailData[i * 3 + 2] = trailData[(i - 1) * 3 + 2] * 0.72;
+          // 0.94 вместо 0.72: звенья живут ~полсекунды и продолжают тянуть смолу
+          trailData[i * 3 + 2] = trailData[(i - 1) * 3 + 2] * 0.94;
         }
         trailData[0] = mouse.x;
         trailData[1] = mouse.y;
         trailData[2] = 1;
       } else {
-        // Между сэмплами просто гасим веса — «след» тает плавно
-        const fade = Math.pow(0.25, dt);
+        // Между сэмплами просто гасим веса — очень медленно (τ ≈ 1.4с),
+        // поэтому след не «гаснет», а смазывается в длинный мазок
+        const fade = Math.pow(0.48, dt);
         for (let i = 0; i < TRAIL_LEN; i++) trailData[i * 3 + 2] *= fade;
       }
 
       /* --- Плавный lerp палитры при смене темы --- */
       lerpPaletteInPlace(currentPalette, targetPaletteRef.current, Math.min(dt * 2.2, 1));
 
-      /* --- Движение капель: дрейф + притяжение к курсору --- */
+      /* --- Движение капель: сильный дрейф (idle) + мощное притяжение к курсору --- */
       const mx = mouse.rawX;
       const my = mouse.rawY;
+      // величина сглаженной скорости — «сила размешивания»
+      const stirPower = Math.min(Math.hypot(mouse.svx, mouse.svy), 3);
       for (let i = 0; i < blobs.length; i++) {
         const b = blobs[i];
-        // Органичный дрейф: две частоты синусов с индивидуальной фазой
+        // Органичный дрейф: две частоты синусов с индивидуальной фазой.
+        // Амплитуды увеличены — смола «дышит» и без мыши.
         const driftX =
-          Math.cos(animTime * 0.11 + b.phase + i) * 0.018 +
-          Math.sin(animTime * 0.047 + b.phase * 2.0) * 0.010;
+          Math.cos(animTime * 0.17 + b.phase + i) * 0.05 +
+          Math.sin(animTime * 0.061 + b.phase * 2.0) * 0.03;
         const driftY =
-          Math.sin(animTime * 0.09 + b.phase * 1.7 - i) * 0.016 +
-          Math.cos(animTime * 0.041 + b.phase) * 0.009;
+          Math.sin(animTime * 0.14 + b.phase * 1.7 - i) * 0.045 +
+          Math.cos(animTime * 0.053 + b.phase) * 0.028;
 
-        // Притяжение к курсору: чем ближе — тем сильнее «размешивание».
+        // Притяжение к курсору: радиус влияния — полэкрана (огромный).
         const dx = mx - b.x;
         const dy = my - b.y;
         const dist = Math.hypot(dx, dy) + 1e-4;
-        const pull = (mouse.active * 0.55) / (dist * dist + 0.08);
+        const pull =
+          mouse.active * (0.9 + stirPower * 1.6) / (dist * dist + 0.05);
         b.vx += (dx / dist) * pull * dt;
         b.vy += (dy / dist) * pull * dt;
 
         // Тангенциальная составляющая -> капли закручиваются вокруг курсора
-        b.vx += (-dy / dist) * pull * dt * 0.6;
-        b.vy += (dx / dist) * pull * dt * 0.6;
+        b.vx += (-dy / dist) * pull * dt * 0.9;
+        b.vy += (dx / dist) * pull * dt * 0.9;
+
+        // Адvection на CPU: капли немного сносятся по вектору движения мыши —
+        // они «тянутся» за курсором даже после его остановки (svx тает медленно)
+        b.vx += mouse.svx * 0.5 * mouse.active * dt;
+        b.vy += mouse.svy * 0.5 * mouse.active * dt;
 
         // Дрейф как внешняя сила
         b.vx += driftX * dt * s.speed;
@@ -399,9 +441,10 @@ export function ResinBackground({
         if (b.y < 0.02) { b.y = 0.02; b.vy = Math.abs(b.vy) * 0.6; }
         if (b.y > 0.98) { b.y = 0.98; b.vy = -Math.abs(b.vy) * 0.6; }
 
-        // Радиус «дышит» + увеличивается при размешивании рядом с курсором
-        const breathe = 1 + Math.sin(animTime * 0.3 + b.phase) * 0.12;
-        const stir = mouse.active * Math.exp(-dist * dist / 0.09) * 0.35;
+        // Радиус «дышит» сильнее + растёт при размешивании рядом с курсором
+        const breathe = 1 + Math.sin(animTime * 0.45 + b.phase) * 0.2;
+        const stir =
+          mouse.active * Math.exp(-dist * dist / 0.22) * (0.3 + stirPower * 0.25);
         b.radius = (b.baseRadius + stir) * breathe;
       }
 
@@ -410,6 +453,8 @@ export function ResinBackground({
       gl.uniform1f(u.time, animTime);
       gl.uniform1f(u.scroll, scrollNorm);
       gl.uniform2f(u.mouse, mouse.x, mouse.y);
+      // Сглаженная скорость: адvection «догорает» после остановки курсора
+      gl.uniform2f(u.mouseVel, mouse.svx, mouse.svy);
       gl.uniform1f(u.mouseActive, mouse.active);
       gl.uniform3fv(u.colors, currentPalette);
       gl.uniform1f(u.intensity, s.intensity);
