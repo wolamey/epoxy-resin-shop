@@ -54,7 +54,7 @@ interface Blob {
   vy: number;
   baseRadius: number; // радиус покоя (uv по высоте)
   radius: number; // текущий радиус (растёт при «размешивании»)
-  colorIndex: number; // индекс в u_colors (1..5)
+  colorIndex: number; // индекс пигмента в палитре (1..5)
   phase: number; // индивидуальная фаза дрейфа
 }
 
@@ -147,7 +147,13 @@ export function ResinBackground({
     const canvas = canvasRef.current;
     const container = containerRef.current;
     if (canvas) canvas.style.display = "none";
-    if (container) container.dataset.fallback = "true";
+    // Проявляем CSS-градиент ЧИСЛОМ (1), как и начальный inline-style
+    // `opacity: 0` — React сериализует оба в "0"/"1", без расхождений
+    // вида 0 vs "0" при hydration.
+    if (container) {
+      container.dataset.fallback = "true";
+      container.style.opacity = String(1);
+    }
   };
 
   useEffect(() => {
@@ -210,8 +216,14 @@ export function ResinBackground({
       mouse: gl.getUniformLocation(program, "u_mouse"),
       mouseVel: gl.getUniformLocation(program, "u_mouseVel"),
       mouseActive: gl.getUniformLocation(program, "u_mouseActive"),
-      colors: gl.getUniformLocation(program, "u_colors[0]"),
-      blobs: gl.getUniformLocation(program, "u_blobs[0]"),
+      // цвета/капли — отдельные uniform'ы (u_color0..5 / u_blob0..5):
+      // GLSL ES 1.0 запрещает динамическую индексацию массивов uniforms
+      colors: [0, 1, 2, 3, 4, 5].map((i) =>
+        gl.getUniformLocation(program, `u_color${i}`),
+      ) as WebGLUniformLocation[],
+      blobs: [0, 1, 2, 3, 4, 5].map((i) =>
+        gl.getUniformLocation(program, `u_blob${i}`),
+      ) as WebGLUniformLocation[],
       intensity: gl.getUniformLocation(program, "u_intensity"),
       blur: gl.getUniformLocation(program, "u_blur"),
       pigmentCount: gl.getUniformLocation(program, "u_pigmentCount"),
@@ -322,6 +334,8 @@ export function ResinBackground({
     window.addEventListener("resize", resize);
 
     /* ------------------------------ цикл ---------------------------------- */
+    // Плоские буферы загрузки: палитра vec3*6 и капли vec4*6.
+    const colorData = new Float32Array(RESIN_MAX_PIGMENTS * 3);
     const blobData = new Float32Array(RESIN_MAX_PIGMENTS * 4);
 
     const step = (now: number) => {
@@ -456,7 +470,11 @@ export function ResinBackground({
       // Сглаженная скорость: адvection «догорает» после остановки курсора
       gl.uniform2f(u.mouseVel, mouse.svx, mouse.svy);
       gl.uniform1f(u.mouseActive, mouse.active);
-      gl.uniform3fv(u.colors, currentPalette);
+      // Палитра: по одному vec3 на uniform (без массивов — см. shaders.ts)
+      colorData.set(currentPalette);
+      for (let i = 0; i < RESIN_MAX_PIGMENTS; i++) {
+        gl.uniform3fv(u.colors[i], colorData.subarray(i * 3, i * 3 + 3));
+      }
       gl.uniform1f(u.intensity, s.intensity);
       gl.uniform1f(u.blur, s.blur);
       gl.uniform1f(
@@ -474,7 +492,9 @@ export function ResinBackground({
         blobData[o + 2] = b.radius;
         blobData[o + 3] = b.colorIndex;
       }
-      gl.uniform4fv(u.blobs, blobData);
+      for (let i = 0; i < RESIN_MAX_PIGMENTS; i++) {
+        gl.uniform4fv(u.blobs[i], blobData.subarray(i * 4, i * 4 + 4));
+      }
 
       gl.drawArrays(gl.TRIANGLES, 0, 6);
 

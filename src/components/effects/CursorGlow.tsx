@@ -24,6 +24,11 @@ export function CursorGlow() {
     const target = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
     const pos = { ...target };
     let opacity = 0;
+    // Последнее ЗАПИСАННОЕ в style значение opacity (число). Стартуем с 0 —
+    // ровно как сериализует SSR inline-style `opacity: 0` ("0"). Это
+    // исключает hydration-расхождение "0" vs "0.000": первый кадр ничего не
+    // пишет, пока число реально не изменится.
+    let lastOpacity = 0;
     let inside = false;
     let raf = 0;
     let last = performance.now();
@@ -54,7 +59,15 @@ export function CursorGlow() {
       opacity += (targetOpacity - opacity) * Math.min(dt * 4, 1);
 
       el.style.transform = `translate3d(${pos.x}px, ${pos.y}px, 0) translate(-50%, -50%)`;
-      el.style.opacity = opacity.toFixed(3);
+      // Hydration-safe: inline style на SSR сериализуется как "opacity:0"
+      // (число). Присваиваем то же каноническое числовое значение — если бы
+      // здесь писалась строка вида "0.000", React сравнивал бы style.opacity
+      // "0" vs "0.000" и ругался. Пишем только при реальном изменении.
+      const op = Math.round(opacity * 1000) / 1000;
+      if (op !== lastOpacity) {
+        lastOpacity = op;
+        el.style.opacity = String(op);
+      }
 
       raf = requestAnimationFrame(tick);
     };

@@ -4,7 +4,10 @@
  * Подход (ВАРИАНТ A, v2 — «живое размешивание»): полноэкранный квад +
  * фрагментный шейдер, в котором «смола» рисуется процедурно:
  *  - до 6 метаболлов (капель пигмента) — их позиции считаются на CPU и
- *    приходят как uniform'ы u_blobs[6] (xy = позиция, z = радиус, w = индекс цвета);
+ *    приходят как uniform'ы u_blob0..u_blob5 (xy = позиция, z = радиус, w = индекс цвета);
+ *  - ВСЕ обращения к массивам uniforms используют только константные индексы
+ *    (unrolled loops) — иначе компилятор GLSL ES 1.0 падает с ошибкой
+ *    "Index expression can only contain const or loop symbols";
  *  - STRONG DOMAIN WARPING: координаты uv многократно искажаются каскадом
  *    simplex-noise смещений (fbm -> warp -> warp2), что даёт эффект текучей
  *    жидкости, а не статичных пятен;
@@ -43,10 +46,54 @@ uniform float u_scroll;       // нормализованный скролл с�
 uniform vec2  u_mouse;        // сглаженная позиция курсора в uv
 uniform vec2  u_mouseVel;     // СГЛАЖЕННАЯ скорость курсора (uv/сек) — ядро адvection
 uniform float u_mouseActive;  // 1 когда курсор «в кадре», плавно гаснет при уходе
-#define TRAIL_LEN 12
-uniform vec3  u_trail[TRAIL_LEN]; // история курсора: xy — uv, z — вес (медленное затухание)
-uniform vec3  u_colors[MAX_BLOBS]; // [0] — база смолы, [1..5] — пигменты
-uniform vec4  u_blobs[MAX_BLOBS];  // xy — центр (uv), z — радиус, w — индекс цвета
+// След курсора — 12 ОТДЕЛЬНЫХ uniform'ов (u_trail0..u_trail11): даже
+// константная индексация uniform-массива (u_trail[i]) внутри цикла с
+// неконстантной границей ломается на некоторых компиляторах GLSL ES 1.0
+// ("Index expression can only contain const or loop symbols").
+#define TRAIL0  u_trail0
+#define TRAIL1  u_trail1
+#define TRAIL2  u_trail2
+#define TRAIL3  u_trail3
+#define TRAIL4  u_trail4
+#define TRAIL5  u_trail5
+#define TRAIL6  u_trail6
+#define TRAIL7  u_trail7
+#define TRAIL8  u_trail8
+#define TRAIL9  u_trail9
+#define TRAIL10 u_trail10
+#define TRAIL11 u_trail11
+uniform vec3  u_trail0;  // история курсора: xy — uv, z — вес (медленное затухание)
+uniform vec3  u_trail1;
+uniform vec3  u_trail2;
+uniform vec3  u_trail3;
+uniform vec3  u_trail4;
+uniform vec3  u_trail5;
+uniform vec3  u_trail6;
+uniform vec3  u_trail7;
+uniform vec3  u_trail8;
+uniform vec3  u_trail9;
+uniform vec3  u_trail10;
+uniform vec3  u_trail11;
+
+// ВАЖНО (GLSL ES 1.0 / WebGL1): индексация uniform-массива переменной, не
+// являющейся счётчиком цикла с известной границей, запрещена многими
+// компиляторами ("Index expression can only contain const or loop symbols",
+// например u_colors[ci] или u_trail[i - 1]). Поэтому цвета и метаболлы
+// объявлены ОТДЕЛЬНЫМИ uniform'ами, а все циклы по ним раскрыты вручную
+// (unroll). След (u_trail) читается только константными индексами через
+// цепочки вызовов trailStep(u_trail[N], u_trail[N+1], ...).
+uniform vec3  u_color0; // база смолы
+uniform vec3  u_color1;
+uniform vec3  u_color2;
+uniform vec3  u_color3;
+uniform vec3  u_color4;
+uniform vec3  u_color5; // [1..5] — пигменты
+uniform vec4  u_blob0;  // xy — центр (uv), z — радиус, w — индекс цвета
+uniform vec4  u_blob1;
+uniform vec4  u_blob2;
+uniform vec4  u_blob3;
+uniform vec4  u_blob4;
+uniform vec4  u_blob5;
 uniform float u_intensity;    // ~0..2 — насыщенность/резкость разводов + сила warp
 uniform float u_blur;         // 0..1 — мягкость границ пигментов
 uniform float u_pigmentCount; // 1..5 — сколько пигментов реально участвует
@@ -129,6 +176,60 @@ vec2 swirl(vec2 p, vec2 center, float strength, float radius) {
   return center + vec2(d.x * c - d.y * s, d.x * s + d.y * c);
 }
 
+// ---------------------------------------------------------------------------
+// Выбор цвета капли по её индексу (u_blobN.w) БЕЗ динамической индексации:
+// цепочка if возвращает один из шести скалярных uniform'ов палитры.
+// ---------------------------------------------------------------------------
+vec3 blobColor(float idx) {
+  if (idx < 1.5) return u_color1;
+  if (idx < 2.5) return u_color2;
+  if (idx < 3.5) return u_color3;
+  if (idx < 4.5) return u_color4;
+  return u_color5;
+}
+
+// ---------------------------------------------------------------------------
+// Метаболл i (unrolled): поле r^2/dist^2 в искажённых координатах q +
+// вес смешивания (нелинейная нормализация -> «плотные ядра, лёгкие шлейфы»).
+// blob — данные капли (xy центр, z радиус), color — её цвет, active —
+// участвует ли капля (управление через u_pigmentCount).
+// ---------------------------------------------------------------------------
+void metaball(vec4 blob, vec3 color, bool active, vec2 q, float aspect,
+              float parallaxBlob, float softness, float inten,
+              inout vec3 col, inout float totalWeight) {
+  if (!active) return;
+  vec2 bc = vec2(blob.x * aspect, blob.y - parallaxBlob);
+  vec2 d = q - bc;
+  // Классическое поле метаболла: r^2 / dist^2
+  float field = (blob.z * blob.z * aspect * aspect) / max(dot(d, d), 1e-4);
+  float wgt = pow(clamp(field, 0.0, 8.0) / 8.0, softness) * inten;
+  wgt = min(wgt, 1.6); // одна капля не должна «съедать» остальные
+  col += color * wgt;
+  totalWeight += wgt;
+}
+
+// ---------------------------------------------------------------------------
+// Одно звено следа (trail smearing): своё завихрение вокруг tp + адvection
+// вдоль сегмента к предыдущему (более свежему) звену prev. hasPrev == false
+// означает «предыдущего звена нет» (самая свежая точка) — тогда только swirl.
+// Чередуем направление завитка (dirSign) — след превращается в «змейку».
+// Все индексы u_trail, с которыми вызывает main(), — литералы (const).
+// ---------------------------------------------------------------------------
+void trailStep(vec3 tr, vec3 prev, bool hasPrev, float dirSign, vec2 aspectX,
+               inout vec2 q, float mouseActive) {
+  if (tr.z <= 0.003) return;
+  vec2 tp = tr.xy * aspectX;
+  q = swirl(q, tp, dirSign * 1.5 * tr.z * mouseActive, 0.34);
+  if (!hasPrev || prev.z <= 0.003) return;
+  // адvection следа: тянем координаты вдоль самого следа (tp -> prev)
+  vec2 seg = (prev.xy - tr.xy) * aspectX;
+  float segLen = length(seg);
+  if (segLen <= 1e-4) return;
+  vec2 dp = q - tp;
+  float fall = smoothstep(0.30, 0.0, length(dp));
+  q -= (seg / segLen) * fall * tr.z * min(segLen * 9.0, 1.0) * mouseActive * 0.10;
+}
+
 void main() {
   float aspect = u_resolution.x / max(u_resolution.y, 1.0);
   // Координаты с компенсацией аспекта — капли остаются круглыми
@@ -190,67 +291,61 @@ void main() {
      3. TRAIL SMEARING — старые позиции курсора продолжают «тянуть» смолу.
         Каждое звено истории даёт своё завихрение + адvection по направлению
         к следующему (более свежему) звену — след превращается в мазок.
+        ЦИКЛ РАСКРЫТ ВРУЧНУЮ (unroll): u_trail[i - 1] — динамический индекс,
+        запрещённый в GLSL ES 1.0; здесь каждый вызов получает аргументы
+        u_trail[N] / u_trail[N-1] литералами (константные индексы).
+        dirSign = ±1 чередуется так же, как mod(float(i), 2.0) в исходном цикле.
      ===================================================================== */
-  for (int i = 0; i < TRAIL_LEN; i++) {
-    vec3 tr = u_trail[i];
-    if (tr.z <= 0.003) continue;
-    vec2 tp = vec2(tr.x * aspect, tr.y);
-    // чередуем направление завитка — получается «змейка», а не прямая борозда
-    float dirSign = mod(float(i), 2.0) < 0.5 ? 1.0 : -1.0;
-    q = swirl(q, tp, dirSign * 1.5 * tr.z * u_mouseActive, 0.34);
-    // адvection следа: тянем координаты вдоль самого следа (tp -> предыдущая точка)
-    int j = i - 1;
-    if (j >= 0) {
-      vec3 prev = u_trail[j];
-      if (prev.z > 0.003) {
-        vec2 seg = vec2((prev.x - tr.x) * aspect, prev.y - tr.y);
-        float segLen = length(seg);
-        if (segLen > 1e-4) {
-          vec2 dp = q - tp;
-          float fall = smoothstep(0.30, 0.0, length(dp));
-          q -= (seg / segLen) * fall * tr.z * min(segLen * 9.0, 1.0) * u_mouseActive * 0.10;
-        }
-      }
-    }
-  }
+  vec2 aspectX = vec2(aspect, 1.0); // uv -> aspect-corrected space
+  trailStep(u_trail[0],  u_trail[1],  false,  1.0, aspectX, q, u_mouseActive);
+  trailStep(u_trail[1],  u_trail[2],  true,   1.0, aspectX, q, u_mouseActive);
+  trailStep(u_trail[2],  u_trail[3],  true,  -1.0, aspectX, q, u_mouseActive);
+  trailStep(u_trail[3],  u_trail[4],  true,   1.0, aspectX, q, u_mouseActive);
+  trailStep(u_trail[4],  u_trail[5],  true,  -1.0, aspectX, q, u_mouseActive);
+  trailStep(u_trail[5],  u_trail[6],  true,   1.0, aspectX, q, u_mouseActive);
+  trailStep(u_trail[6],  u_trail[7],  true,  -1.0, aspectX, q, u_mouseActive);
+  trailStep(u_trail[7],  u_trail[8],  true,   1.0, aspectX, q, u_mouseActive);
+  trailStep(u_trail[8],  u_trail[9],  true,  -1.0, aspectX, q, u_mouseActive);
+  trailStep(u_trail[9],  u_trail[10], true,   1.0, aspectX, q, u_mouseActive);
+  trailStep(u_trail[10], u_trail[11], true,  -1.0, aspectX, q, u_mouseActive);
+  trailStep(u_trail[11], u_trail[11], true,   1.0, aspectX, q, u_mouseActive);
 
   /* =====================================================================
      4. МЕТАБЛЛЫ — капли пигмента. Позиции считаются на CPU (со своей
         инерцией и притяжением к курсору), здесь только поле + смешивание.
+        Смешивание цветов прописано ЯВНО для 6 пигментов (без u_colors[ci]):
+        цвет каждой капли возвращает blobColor(w) — цепочка if с явными
+        константными uniform'ами u_color0..u_color5.
      ===================================================================== */
   float parallaxBlob = u_scroll * 0.14; // параллакс пигментов от скролла
-  float field[MAX_BLOBS];
-  field[0] = 0.0; // индекс 0 зарезервирован под базовый цвет смолы
-
-  for (int i = 1; i < MAX_BLOBS; i++) {
-    if (float(i) > u_pigmentCount) break;
-    vec4 b = u_blobs[i];
-    vec2 bc = vec2(b.x * aspect, b.y - parallaxBlob);
-    vec2 d = q - bc;
-    // Классическое поле метаболла: r^2 / dist^2
-    field[i] = (b.z * b.z * aspect * aspect) / max(dot(d, d), 1e-4);
-  }
-
   // Смешивание цветов: u_blur управляет плавностью границы.
   float softness = mix(0.55, 2.2, clamp(u_blur, 0.0, 1.0));
-  vec3 col = u_colors[0];
+  vec3 col = u_color0; // база смолы
   float totalWeight = 1.0;
 
-  for (int i = 1; i < MAX_BLOBS; i++) {
-    if (float(i) > u_pigmentCount) break;
-    int ci = int(u_blobs[i].w);
-    // Нелинейная нормализация поля -> «плотные ядра, лёгкие шлейфы»
-    float wgt = pow(clamp(field[i], 0.0, 8.0) / 8.0, softness) * inten;
-    wgt = min(wgt, 1.6); // один blob не должен «съедать» остальные
-    col += u_colors[ci] * wgt;
-    totalWeight += wgt;
-  }
+  // colorIndex каждой капли (u_blobN.w) выбирает цвет из палитры через ЯВНОЕ
+  // сравнение — никаких динамических индексов uniform/локальных массивов:
+  // некоторые компиляторы GLSL ES 1.0 (ANGLE) требуют, чтобы индексом была
+  // буквально константа или счётчик цикла, а не int(variable).
+  metaball(u_blob0, blobColor(u_blob0.w), 1.0 <= u_pigmentCount,
+           q, aspect, parallaxBlob, softness, inten, col, totalWeight);
+  metaball(u_blob1, blobColor(u_blob1.w), 2.0 <= u_pigmentCount,
+           q, aspect, parallaxBlob, softness, inten, col, totalWeight);
+  metaball(u_blob2, blobColor(u_blob2.w), 3.0 <= u_pigmentCount,
+           q, aspect, parallaxBlob, softness, inten, col, totalWeight);
+  metaball(u_blob3, blobColor(u_blob3.w), 4.0 <= u_pigmentCount,
+           q, aspect, parallaxBlob, softness, inten, col, totalWeight);
+  metaball(u_blob4, blobColor(u_blob4.w), 5.0 <= u_pigmentCount,
+           q, aspect, parallaxBlob, softness, inten, col, totalWeight);
+  metaball(u_blob5, blobColor(u_blob5.w), 6.0 <= u_pigmentCount,
+           q, aspect, parallaxBlob, softness, inten, col, totalWeight);
+
   col /= max(totalWeight, 1.0);
 
   // --- Прожилки: высокочастотный noise поверх — эффект «мраморности» ---
   float veins = fbm(q * 5.5 + t * 0.22) * 0.5 + 0.5;
   float veinMask = smoothstep(0.58, 0.98, veins) * 0.20 * inten;
-  col += veinMask * (u_colors[1] - col);
+  col += veinMask * (u_color1 - col);
 
   /* =====================================================================
      5. SPARKLES — glitter-слой («блестки со дна»).
@@ -276,7 +371,7 @@ void main() {
     // «подсветка» только вблизи траектории курсора
     float mdAll = distance(q, mp);
     float lift = u_mouseActive * exp(-mdAll * mdAll / (0.30 * 0.30));
-    vec3 sparkleCol = mix(u_colors[1], vec3(1.0, 0.84, 0.0), 0.65); // золото
+    vec3 sparkleCol = mix(u_color1, vec3(1.0, 0.84, 0.0), 0.65); // золото
     col += grain * lift * 1.15 * sparkleCol;
     // серебряная искристая пыль чуть шире золотого ядра
     float silver = present * smoothstep(0.10, 0.0, dot2) * (0.5 + 0.5 * twinkle);
@@ -287,7 +382,7 @@ void main() {
   // --- Свечение смолы изнутри вокруг курсора (подогреваем движение) ---
   float md = distance(p, mp);
   float glow = exp(-md * md / (0.20 * 0.20)) * u_mouseActive;
-  col += glow * (0.10 + min(speed, 1.0) * 0.12) * mix(u_colors[1], u_colors[3], 0.5);
+  col += glow * (0.10 + min(speed, 1.0) * 0.12) * mix(u_color1, u_color3, 0.5);
 
   // --- Лёгкий dither против бандинга градиентов ---
   float grain2 = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
