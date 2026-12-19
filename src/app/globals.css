@@ -1,26 +1,55 @@
 @import "tailwindcss";
 
+/*
+ * Цвета тем задаются через CSS-переменные на <html>.
+ * Значения в :root — фолбэк (тема Obsidian), их переопределяет
+ * ThemeProvider (src/hooks/useTheme.ts) при выборе темы + localStorage.
+ */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #0b0b10;
+  --foreground: #e8e6f0;
+  --muted-foreground: #9a97ad;
+  --card: #14141d;
+  --card-foreground: #e8e6f0;
+  --primary: #ff5c39;
+  --primary-foreground: #120a07;
+  --accent: #ffb45c;
+  --border: #26263a;
+  --muted: #1c1c28;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
+  --color-muted-foreground: var(--muted-foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-accent: var(--accent);
+  --color-border: var(--border);
+  --color-muted: var(--muted);
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-unbounded), var(--font-inter), ui-sans-serif,
+    system-ui, sans-serif;
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-inter), Arial, Helvetica, sans-serif;
+  /* Плавная смена цветов при переключении темы */
+  transition:
+    background-color 0.35s ease,
+    color 0.35s ease;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-family: var(--font-unbounded), var(--font-inter), sans-serif;
 }
